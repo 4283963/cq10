@@ -23,7 +23,12 @@
 
     <main class="main-content">
       <div class="map-panel">
-        <MapView ref="mapViewRef" :heatmap-data="heatmapData" />
+        <MapView
+          ref="mapViewRef"
+          :heatmap-data="heatmapData"
+          :loading-time="loadingTime"
+          @time-range-change="handleTimeRangeChange"
+        />
       </div>
 
       <div class="side-panel">
@@ -111,11 +116,15 @@ const chartRef = ref(null)
 
 const loading = ref(false)
 const loadingText = ref('处理中...')
+const loadingTime = ref(false)
 const toast = reactive({ show: false, message: '', type: 'success' })
 
 const uploadInfo = ref(null)
 const odData = ref(null)
 const heatmapData = ref(null)
+const currentTimeRange = ref({ start_hour: 7, end_hour: 9 })
+
+let timeFetchController = null
 
 function showToast(msg, type = 'success') {
   toast.message = msg
@@ -169,19 +178,59 @@ async function loadAnalysisData() {
   loadingText.value = '正在计算 OD 矩阵...'
 
   try {
-    const [odRes, heatRes] = await Promise.all([
-      axios.get('/api/od-matrix'),
-      axios.get('/api/heatmap'),
-    ])
-
+    const odRes = await axios.get('/api/od-matrix')
     odData.value = odRes.data
-    heatmapData.value = heatRes.data
+
+    await fetchHeatmapByTime(currentTimeRange.value)
   } catch (err) {
     const msg = err.response?.data?.detail || err.message || '分析失败'
     showToast(msg, 'error')
   } finally {
     loading.value = false
   }
+}
+
+async function fetchHeatmapByTime(range) {
+  if (!uploadInfo.value) return
+
+  loadingTime.value = true
+
+  if (timeFetchController) {
+    timeFetchController.abort()
+  }
+  const controller = new AbortController()
+  timeFetchController = controller
+
+  try {
+    const res = await axios.get('/api/heatmap', {
+      params: {
+        start_hour: range.start_hour,
+        end_hour: range.end_hour,
+      },
+      signal: controller.signal,
+    })
+    heatmapData.value = res.data
+  } catch (err) {
+    if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+      const msg = err.response?.data?.detail || err.message || '热力图加载失败'
+      showToast(msg, 'error')
+    }
+  } finally {
+    if (timeFetchController === controller) {
+      timeFetchController = null
+      loadingTime.value = false
+    }
+  }
+}
+
+let timeDebounceTimer = null
+function handleTimeRangeChange(range) {
+  currentTimeRange.value = range
+  if (timeDebounceTimer) clearTimeout(timeDebounceTimer)
+  timeDebounceTimer = setTimeout(() => {
+    fetchHeatmapByTime(range)
+    timeDebounceTimer = null
+  }, 250)
 }
 
 async function downloadSample() {

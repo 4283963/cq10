@@ -366,9 +366,43 @@ class DataProcessor:
         except Exception as e:
             return {"success": False, "message": f"计算 OD 矩阵失败: {str(e)}"}
 
-    def get_heatmap_data(self) -> Dict:
+    def get_heatmap_data(
+        self,
+        start_hour: Optional[int] = None,
+        end_hour: Optional[int] = None,
+    ) -> Dict:
         try:
             trips_df = self.infer_alightings()
+
+            time_filtered = False
+            if (
+                start_hour is not None
+                and end_hour is not None
+                and len(trips_df) > 0
+            ):
+                hours = trips_df["board_time"].dt.hour
+                if start_hour <= end_hour:
+                    mask = (hours >= start_hour) & (hours <= end_hour)
+                else:
+                    mask = (hours >= start_hour) | (hours <= end_hour)
+                trips_df = trips_df[mask].copy()
+                time_filtered = True
+
+            if len(trips_df) == 0:
+                return {
+                    "success": True,
+                    "heat_points": [],
+                    "stations": [],
+                    "od_lines": [],
+                    "center": [39.9087, 116.4074],
+                    "time_range": {
+                        "start_hour": start_hour,
+                        "end_hour": end_hour,
+                        "filtered": time_filtered,
+                    },
+                    "filtered_trips": 0,
+                    "message": "该时段内无客流数据",
+                }
 
             board_counts = (
                 trips_df.groupby("board_station").size().reset_index(name="count")
@@ -415,36 +449,35 @@ class DataProcessor:
 
             station_details.sort(key=lambda x: x["total"], reverse=True)
 
-            lines_data = []
-            if self.od_matrix is not None:
-                for from_station in self.stations:
-                    for to_station in self.stations:
-                        if from_station != to_station:
-                            if (
-                                from_station in self.od_matrix.index
-                                and to_station in self.od_matrix.columns
-                            ):
-                                cnt = int(self.od_matrix.loc[from_station, to_station])
-                                if cnt > 0:
-                                    from_coords = STATION_COORDS.get(
-                                        from_station,
-                                        (39.9087, 116.4074),
-                                    )
-                                    to_coords = STATION_COORDS.get(
-                                        to_station,
-                                        (39.9087, 116.4074),
-                                    )
-                                    lines_data.append(
-                                        {
-                                            "from": from_station,
-                                            "to": to_station,
-                                            "from_coord": [from_coords[0], from_coords[1]],
-                                            "to_coord": [to_coords[0], to_coords[1]],
-                                            "count": cnt,
-                                        }
-                                    )
+            od_counts = (
+                trips_df.groupby(["board_station", "alight_station"])
+                .size()
+                .reset_index(name="count")
+                .sort_values("count", ascending=False)
+            )
 
-                lines_data.sort(key=lambda x: x["count"], reverse=True)
+            lines_data = []
+            for _, row in od_counts.iterrows():
+                from_station = row["board_station"]
+                to_station = row["alight_station"]
+                cnt = int(row["count"])
+                if from_station == to_station:
+                    continue
+                from_coords = STATION_COORDS.get(
+                    from_station, (39.9087, 116.4074)
+                )
+                to_coords = STATION_COORDS.get(
+                    to_station, (39.9087, 116.4074)
+                )
+                lines_data.append(
+                    {
+                        "from": from_station,
+                        "to": to_station,
+                        "from_coord": [from_coords[0], from_coords[1]],
+                        "to_coord": [to_coords[0], to_coords[1]],
+                        "count": cnt,
+                    }
+                )
 
             return {
                 "success": True,
@@ -452,6 +485,12 @@ class DataProcessor:
                 "stations": station_details,
                 "od_lines": lines_data[:50],
                 "center": [39.9087, 116.4074],
+                "time_range": {
+                    "start_hour": start_hour,
+                    "end_hour": end_hour,
+                    "filtered": time_filtered,
+                },
+                "filtered_trips": len(trips_df),
             }
         except Exception as e:
             return {"success": False, "message": f"生成热力图数据失败: {str(e)}"}
@@ -464,7 +503,7 @@ class DataProcessor:
         route_ids = ["M1", "M2", "M3"]
 
         records = []
-        base_time = pd.Timestamp("2024-06-01 06:00:00")
+        base_time = pd.Timestamp("2024-06-01 00:00:00")
 
         for i in range(num_records):
             card_id = card_ids[np.random.randint(len(card_ids))]

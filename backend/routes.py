@@ -1,7 +1,7 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi import APIRouter, UploadFile, File, HTTPException, Query
 from fastapi.responses import Response
 from data_processor import processor
-from typing import Dict
+from typing import Dict, Optional
 
 router = APIRouter()
 
@@ -38,7 +38,10 @@ async def get_od_matrix() -> Dict:
 
 
 @router.get("/heatmap")
-async def get_heatmap() -> Dict:
+async def get_heatmap(
+    start_hour: Optional[int] = Query(None, ge=0, le=23, description="起始小时"),
+    end_hour: Optional[int] = Query(None, ge=0, le=23, description="结束小时"),
+) -> Dict:
     if processor.df is None:
         raise HTTPException(
             status_code=400,
@@ -48,7 +51,13 @@ async def get_heatmap() -> Dict:
     if processor.od_matrix is None:
         processor.compute_od_matrix()
 
-    result = processor.get_heatmap_data()
+    if (start_hour is None) != (end_hour is None):
+        raise HTTPException(
+            status_code=400,
+            detail="start_hour 和 end_hour 必须同时提供或同时省略",
+        )
+
+    result = processor.get_heatmap_data(start_hour=start_hour, end_hour=end_hour)
     if not result.get("success"):
         raise HTTPException(status_code=500, detail=result.get("message", "生成数据失败"))
 
